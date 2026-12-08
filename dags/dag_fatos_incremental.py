@@ -86,6 +86,10 @@ def _run_profit_and_loss_incremental() -> None:
     run_per_empresa(get_empresas(), _processar, "tb_profit_and_loss")
 
 
+def _falhar_run() -> None:
+    raise RuntimeError("Há task(s) com falha neste run — ver o log de cada uma (falha na empresa N).")
+
+
 with DAG(
     dag_id="jpgroup_incremental",
     default_args=_DEFAULT_ARGS,
@@ -104,18 +108,33 @@ with DAG(
         task_id="invoice_ultimos_90_dias",
         python_callable=_run_invoice_incremental,
     )
+    # trigger_rule="all_done": a falha de uma empresa marca a task como falha, mas não
+    # pode impedir as tabelas seguintes de serem carregadas para as demais.
     op_payment = PythonOperator(
         task_id="payment_ultimos_90_dias",
         python_callable=_run_payment_incremental,
+        trigger_rule="all_done",
     )
     op_general_ledger = PythonOperator(
         task_id="general_ledger_ultimos_3_meses",
         python_callable=_run_general_ledger_incremental,
+        trigger_rule="all_done",
     )
 
     op_profit_and_loss = PythonOperator(
         task_id="profit_and_loss_ano_atual",
         python_callable=_run_profit_and_loss_incremental,
+        trigger_rule="all_done",
     )
 
     op_invoice >> op_payment >> op_general_ledger >> op_profit_and_loss
+
+    # O estado do DAG run vem das tasks finais: sem esta, uma falha em invoice com o
+    # P&L ok deixaria o run "success". Roda só se alguma falhou (senão fica skipped).
+    op_verifica_falhas = PythonOperator(
+        task_id="verifica_falhas",
+        python_callable=_falhar_run,
+        trigger_rule="one_failed",
+        retries=0,
+    )
+    [op_invoice, op_payment, op_general_ledger, op_profit_and_loss] >> op_verifica_falhas
